@@ -1,0 +1,1148 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<script>
+(function() {
+
+
+
+
+
+const realParent = window.parent;
+const downloadTarget = '/';
+const cryptoObj = window.crypto;
+const RealURL = URL;
+const realDecodeURIComponent = decodeURIComponent;
+const RealTextEncoder = TextEncoder;
+const realAtob = atob;
+const realHistory = window.history;
+const RealHashChangeEvent = window.HashChangeEvent;
+const realDispatchEvent = window.dispatchEvent.bind(window);
+
+
+const realFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
+const HTML_TO_IMAGE_SRC = "https://cdnjs.cloudflare.com/ajax/libs/html-to-image/1.11.13/html-to-image.min.js";
+const HTML_TO_IMAGE_INTEGRITY = "sha512-iZ2ORl595Wx6miw+GuadDet4WQbdSWS3JLMoNfY8cRGoEFy6oT3G9IbcrBeL6AfkgpA51ETt/faX6yLV+/gFJg==";
+let htmlToImageLoad = null;
+const loadHtmlToImage = () => {
+if (!htmlToImageLoad) {
+htmlToImageLoad = (realFetch
+? realFetch(HTML_TO_IMAGE_SRC, { integrity: HTML_TO_IMAGE_INTEGRITY, credentials: 'omit', referrerPolicy: 'no-referrer' })
+: Promise.reject(new Error('fetch unavailable'))
+)
+.then((res) => {
+if (!res.ok) throw new Error('html-to-image failed to load (' + res.status + ')');
+return res.text();
+})
+.then((source) => {
+
+
+const hidden = ['define', 'module', 'exports'].map((k) => {
+const entry = { k, own: Object.prototype.hasOwnProperty.call(window, k), v: window[k] };
+try { window[k] = undefined; } catch (e) {}
+return entry;
+});
+try {
+const el = document.createElement('script');
+el.text = source;
+(document.head || document.documentElement).appendChild(el);
+} finally {
+hidden.forEach(({ k, own, v }) => {
+try { if (own) { window[k] = v; } else { delete window[k]; } } catch (e) {}
+});
+}
+if (!window.htmlToImage) throw new Error('html-to-image unavailable after load');
+return window.htmlToImage;
+});
+
+htmlToImageLoad.catch(() => { htmlToImageLoad = null; });
+}
+return htmlToImageLoad;
+};
+
+
+
+
+const newRequestId =
+cryptoObj && typeof cryptoObj.randomUUID === "function"
+? function () { return cryptoObj.randomUUID(); }
+: function () { return Date.now() + "-" + Math.random(); };
+
+
+
+let callbacksMap = new Map();
+let streamControllers = new Map();
+
+window.claude = {
+complete: (prompt) => {
+return new Promise((resolve, reject) => {
+const id = newRequestId();
+callbacksMap.set(id, { resolve, reject });
+realParent.postMessage({ type: 'claudeComplete', id, prompt }, '*');
+});
+}
+};
+
+
+
+let storageReadsOut = 0;
+try { Object.defineProperty(window, '__storageReadsOut', { configurable: true, get: () => storageReadsOut }); } catch (e) {}
+window.storage = {
+get: (key, shared = false) => {
+return new Promise((resolve, reject) => {
+const id = newRequestId();
+callbacksMap.set(id, { resolve, reject });
+realParent.postMessage({ type: 'storageGet', id, key, shared }, '*');
+storageReadsOut += 1;
+});
+},
+set: (key, value, shared = false) => {
+return new Promise((resolve, reject) => {
+const id = newRequestId();
+callbacksMap.set(id, { resolve, reject });
+realParent.postMessage({ type: 'storageSet', id, key, value, shared }, '*');
+});
+},
+delete: (key, shared = false) => {
+return new Promise((resolve, reject) => {
+const id = newRequestId();
+callbacksMap.set(id, { resolve, reject });
+realParent.postMessage({ type: 'storageDelete', id, key, shared }, '*');
+});
+},
+list: (prefix, shared = false) => {
+return new Promise((resolve, reject) => {
+const id = newRequestId();
+callbacksMap.set(id, { resolve, reject });
+realParent.postMessage({ type: 'storageList', id, prefix, shared }, '*');
+storageReadsOut += 1;
+});
+}
+};
+
+
+const blobsByUrl = new Map();
+const realCreateObjectURL = URL.createObjectURL;
+const realRevokeObjectURL = URL.revokeObjectURL;
+const hasNoOrigin = window.origin === "null";
+URL.createObjectURL = (blob) => {
+const type = String(blob?.type);
+const url = !hasNoOrigin && /^image[/](png|jpe?g|gif|webp|avif|bmp|hei[cf])$/.test(type)
+? realCreateObjectURL(blob.slice(0, blob.size, type))
+: `blob-request://blob-${Date.now()}-${Math.random()}`;
+blobsByUrl.set(url, blob);
+return url;
+};
+URL.revokeObjectURL = (url) => {
+setTimeout(() => blobsByUrl.delete(url));
+realRevokeObjectURL(url);
+};
+
+
+window.fetch = (url, init = {}) => {
+return new Promise((resolve, reject) => {
+const id = newRequestId();
+const channelId = `fetch-${id}-${Date.now()}`;
+
+callbacksMap.set(id, { 
+resolve: (response) => {
+
+
+
+if (response.status === 204 || response.status === 205 || response.status === 304) {
+try {
+resolve(new Response(null, {
+status: response.status,
+statusText: response.statusText,
+headers: response.headers
+}));
+} catch (err) {
+
+reject(new TypeError(
+'Bridge fetch: unconstructable response (status ' + response.status + ')'
+));
+}
+return;
+}
+
+const stream = new ReadableStream({
+start(controller) {
+streamControllers.set(channelId, controller);
+},
+cancel() {
+streamControllers.delete(channelId);
+}
+});
+
+
+
+
+
+
+try {
+resolve(new Response(stream, {
+status: response.status,
+statusText: response.statusText,
+headers: response.headers
+}));
+} catch (err) {
+streamControllers.delete(channelId);
+reject(new TypeError(
+'Bridge fetch: unconstructable response (status ' + response.status + ')'
+));
+}
+},
+reject,
+channelId
+});
+
+realParent.postMessage({
+type: 'proxyFetch',
+id,
+url,
+init,
+channelId
+}, '*');
+});
+};
+
+let setOutOfSight = () => {};
+window.addEventListener('message', async (event) => {
+
+
+if (event.source !== realParent) return;
+if (event.data.type === 'outOfSight') {
+setOutOfSight(event.data.isOut === true);
+return;
+}
+if (event.data.type === 'takeScreenshot') {
+
+
+
+const screenshotNonce = event.data.nonce;
+const rootElement = document.getElementById('artifacts-component-root-html');
+if (!rootElement) {
+realParent.postMessage({
+type: 'screenshotError',
+nonce: screenshotNonce,
+error: new Error('Root element not found'),
+}, '*');
+return;
+}
+
+
+try {
+const htmlToImage = await loadHtmlToImage();
+
+
+const previewHeight = Math.ceil((rootElement.offsetWidth * 630) / 1200);
+const screenshot = await htmlToImage.toPng(rootElement, {
+...(rootElement.offsetHeight > previewHeight && {
+height: previewHeight,
+style: { height: window.getComputedStyle(rootElement).height, minHeight: '0', maxHeight: 'none' },
+}),
+imagePlaceholder:
+"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAA1JREFUGFdjePDgwX8ACOQDoNsk0PMAAAAASUVORK5CYII=",
+});
+realParent.postMessage({
+type: 'screenshotData',
+nonce: screenshotNonce,
+data: screenshot,
+}, '*');
+} catch (err) {
+realParent.postMessage({
+type: 'screenshotError',
+nonce: screenshotNonce,
+error: err instanceof Error ? err : new Error(String(err)),
+}, '*');
+}
+} else if (event.data.type === 'claudeComplete') {
+const callback = callbacksMap.get(event.data.id);
+if (!callback) return;
+if (event.data.error) {
+callback.reject(new Error(event.data.error));
+} else {
+callback.resolve(event.data.completion);
+}
+callbacksMap.delete(event.data.id);
+} else if (event.data.type === 'proxyFetchResponse') {
+const callback = callbacksMap.get(event.data.id);
+if (!callback) return;
+if (event.data.error) {
+callback.reject(new Error(event.data.error));
+callbacksMap.delete(event.data.id);
+} else {
+
+callback.resolve({
+status: event.data.status,
+statusText: event.data.statusText,
+headers: event.data.headers
+});
+
+if (!event.data.body) {
+callbacksMap.delete(event.data.id);
+}
+}
+} else if (event.data.type === 'proxyFetchStream') {
+
+const controller = streamControllers.get(event.data.channelId);
+if (controller) {
+if (event.data.error) {
+controller.error(new Error(event.data.error));
+streamControllers.delete(event.data.channelId);
+} else if (event.data.done) {
+controller.close();
+streamControllers.delete(event.data.channelId);
+
+const callback = Array.from(callbacksMap.entries()).find(
+([_, value]) => value.channelId === event.data.channelId
+);
+if (callback) {
+callbacksMap.delete(callback[0]);
+}
+} else if (event.data.chunk) {
+controller.enqueue(new Uint8Array(event.data.chunk));
+}
+}
+} else if (event.data.type === 'storageGet') {
+const callback = callbacksMap.get(event.data.id);
+if (!callback) return;
+storageReadsOut -= 1;
+if (event.data.error) {
+callback.reject(Object.assign(new Error(event.data.error), { code: event.data.code }));
+} else {
+callback.resolve(event.data.result);
+}
+callbacksMap.delete(event.data.id);
+} else if (event.data.type === 'storageSet') {
+const callback = callbacksMap.get(event.data.id);
+if (!callback) return;
+if (event.data.error) {
+callback.reject(new Error(event.data.error));
+} else {
+callback.resolve(event.data.result);
+}
+callbacksMap.delete(event.data.id);
+} else if (event.data.type === 'storageDelete') {
+const callback = callbacksMap.get(event.data.id);
+if (!callback) return;
+if (event.data.error) {
+callback.reject(new Error(event.data.error));
+} else {
+callback.resolve(event.data.result);
+}
+callbacksMap.delete(event.data.id);
+} else if (event.data.type === 'storageList') {
+const callback = callbacksMap.get(event.data.id);
+if (!callback) return;
+storageReadsOut -= 1;
+if (event.data.error) {
+callback.reject(new Error(event.data.error));
+} else {
+callback.resolve(event.data.result);
+}
+callbacksMap.delete(event.data.id);
+}
+});
+
+
+
+const resolvedHref = (linkEl) => {
+if (typeof linkEl.href === "string") return linkEl.href;
+const written = linkEl.href?.baseVal;
+
+if (!written || written.trim().startsWith("#")) return "";
+try {
+return new RealURL(written, linkEl.baseURI).href;
+} catch (error) {
+return written;
+}
+};
+
+
+
+const sameDocumentFragment = (linkEl) => {
+const written = linkEl.getAttribute("href")?.trim();
+if (!written?.startsWith("#") || document.querySelector("base[href]")) return null;
+return written.slice(1);
+};
+
+
+const focusFragmentTarget = (target, focusVisible) => {
+if (!document.hasFocus() || target === document.body) return;
+target.focus({ preventScroll: true, focusVisible });
+if (document.activeElement === target || target.hasAttribute("tabindex")) return;
+const takeBack = () => {
+if (document.activeElement === target) return;
+target.removeAttribute("tabindex");
+target.removeEventListener("blur", takeBack);
+};
+target.setAttribute("tabindex", "-1");
+target.addEventListener("blur", takeBack);
+target.focus({ preventScroll: true, focusVisible });
+takeBack();
+};
+
+
+const moveAddress = (fragment) => {
+const oldURL = window.location.href;
+const newURL = new RealURL("#" + fragment, oldURL).href;
+if (newURL === oldURL) return;
+try {
+realHistory.replaceState(realHistory.state, "", newURL);
+} catch (error) {
+
+return;
+}
+setTimeout(() => realDispatchEvent(new RealHashChangeEvent("hashchange", { oldURL, newURL })));
+};
+
+const scrollToFragment = (fragment, linkEl) => {
+let decoded = fragment;
+try {
+decoded = realDecodeURIComponent(fragment);
+} catch (error) {}
+let target = document.getElementById(fragment) ?? document.getElementById(decoded);
+for (const named of target ? [] : document.getElementsByName(decoded)) {
+if (named.localName === "a") {
+target = named;
+break;
+}
+}
+if (target) {
+target.scrollIntoView();
+focusFragmentTarget(target, linkEl.matches(":focus-visible"));
+} else if (decoded.toLowerCase() === "top") {
+window.scrollTo(0, 0);
+} else {
+return false;
+}
+return true;
+};
+
+
+const hexPair = /^[0-9a-f]{2}$/i;
+const dataUrlFile = (href) => {
+const hash = href.indexOf("#");
+const url = hash === -1 ? href : href.slice(0, hash);
+const comma = url.indexOf(",");
+if (comma === -1) return null;
+const header = url.slice(0, comma);
+const payload = url.slice(comma + 1);
+const mimeMatch = header.match(/data:([^;]+)/);
+const mimeType = mimeMatch ? mimeMatch[1] : "application/octet-stream";
+const declaredBase64 = header
+.split(";")
+.slice(1)
+.some((param) => param.trim().toLowerCase() === "base64");
+const type = mimeMatch ? mimeMatch[1].trim().toLowerCase() : "";
+const binaryType = type !== "" && !type.startsWith("text/");
+if (declaredBase64 || (binaryType && !payload.includes("%"))) {
+let binary = null;
+try {
+binary = realAtob(
+payload.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))),
+);
+} catch (error) {
+if (declaredBase64) return null;
+}
+if (binary !== null) {
+const bytes = new Uint8Array(binary.length);
+for (let i = 0; i < binary.length; i++) {
+bytes[i] = binary.charCodeAt(i);
+}
+return { mimeType, data: bytes.buffer };
+}
+}
+const input = new RealTextEncoder().encode(payload);
+const bytes = new Uint8Array(input.length);
+let length = 0;
+for (let i = 0; i < input.length; i++) {
+if (input[i] === 0x25 && i + 2 < input.length) {
+const pair = String.fromCharCode(input[i + 1], input[i + 2]);
+if (hexPair.test(pair)) {
+bytes[length++] = parseInt(pair, 16);
+i += 2;
+continue;
+}
+}
+bytes[length++] = input[i];
+}
+return { mimeType, data: bytes.slice(0, length).buffer };
+};
+
+const onLinkClick = (event) => {
+
+if (typeof event.target?.closest !== "function") return;
+
+const linkEl = event.target.closest("a, area[href]");
+const href = linkEl && resolvedHref(linkEl);
+if (!href) return;
+
+const fragment = sameDocumentFragment(linkEl);
+if (fragment !== null) {
+const handledByArtifact = event.defaultPrevented;
+event.preventDefault();
+if (handledByArtifact || fragment === "") return;
+
+if (false && (event.isTrusted || document.hasFocus())) moveAddress(fragment);
+if (scrollToFragment(fragment, linkEl)) return;
+
+
+realParent.postMessage({ type: 'openExternal', href }, '*');
+return;
+}
+const filename = linkEl.getAttribute("download") ?? "";
+
+event.preventDefault();
+event.stopImmediatePropagation();
+followLink(href, filename);
+};
+
+const followLink = (href, filename) => {
+if (/^blob(-request)?:/.test(href)) {
+const blob = blobsByUrl.get(href);
+if (!blob) return;
+void blob.arrayBuffer().then((data) => {
+realParent.postMessage({
+type: "downloadFile",
+filename,
+data,
+mimeType: blob.type || "application/octet-stream",
+}, downloadTarget);
+});
+} else if (href.startsWith("data:")) {
+const file = dataUrlFile(href);
+if (!file) return;
+realParent.postMessage({
+type: "downloadFile",
+filename,
+data: file.data,
+mimeType: file.mimeType,
+}, downloadTarget);
+} else {
+let linkUrl;
+try {
+linkUrl = new URL(href);
+} catch (error) {
+return;
+}
+
+if (linkUrl.hostname === window.location.hostname) return;
+
+realParent.postMessage({
+type: 'openExternal',
+href,
+}, '*');
+}
+};
+window.addEventListener('click', onLinkClick);
+
+
+
+const RealAnchor = window.HTMLAnchorElement;
+const RealMouseEvent = window.MouseEvent;
+const anchorProto = RealAnchor?.prototype;
+const superProto = anchorProto && Object.getPrototypeOf(anchorProto);
+if (typeof RealAnchor === 'function' && typeof RealMouseEvent === 'function' && typeof superProto?.click === 'function' && typeof superProto?.dispatchEvent === 'function') {
+const onMissedClick = (event) => {
+if (!event.defaultPrevented) onLinkClick(event);
+};
+
+
+window.addEventListener('click', (event) => {
+const pressed = event.composedPath().find((el) => ['a', 'input', 'label', 'summary'].includes(el.localName));
+if (pressed instanceof RealAnchor && !pressed.isContentEditable && event instanceof RealMouseEvent && event.cancelable) setTimeout(() => {
+if (!event.defaultPrevented && pressed.matches('[download][href^="blob:"]')) followLink(pressed.href, pressed.download);
+});
+}, true);
+
+const listening = new WeakSet();
+const callHearingMissed = (anchor, bubbles, call) => {
+if (!(anchor instanceof RealAnchor) || !anchor.matches('[download], [href^="blob:"]') || (anchor.isConnected && bubbles) || listening.has(anchor)) {
+return call();
+}
+listening.add(anchor);
+anchor.addEventListener('click', onMissedClick);
+try {
+return call();
+} finally {
+listening.delete(anchor);
+anchor.removeEventListener('click', onMissedClick);
+}
+};
+anchorProto.click = function () {
+return callHearingMissed(this, true, () => superProto.click.call(this));
+};
+anchorProto.dispatchEvent = function (event) {
+const call = () => superProto.dispatchEvent.call(this, event);
+return event instanceof RealMouseEvent && event.type === 'click' ? callHearingMissed(this, event.bubbles, call) : call();
+};
+}
+
+const originalOpen = window.open;
+window.open = function (url) {
+realParent.postMessage({
+type: "openExternal",
+href: url,
+}, "*");
+};
+
+window.addEventListener('error', (event) => {
+realParent.postMessage({ type: 'console', message: 'Uncaught Error: ' + event.message }, '*');
+});
+const { failedLoadText, forwardConsole } = (() => {
+function failedLoadText(r){try{const t=r;if(t.isTrusted!==!0||t.type!=="error")return;const e=t.target,i=e.complete===!1||e.naturalWidth>0||e.error===null;if(e.nodeType!==1||i)return;const n=e.currentSrc!==e.src&&e.currentSrc||e.getAttribute("src")||e.getAttribute("href");return n?`Couldn\u2019t load ${n.length>200?n.slice(0,100)+"\u2026"+n.slice(-100):n}`:void 0}catch{return}}function forwardConsole(r,t){const e=String,i=o=>{try{return failedLoadText(o)??e(o??"")}catch{return"[object Object]"}},n=[["log",""],["error","Error: "],["warn","Warning: "]];for(const[o,s]of n){const u=r[o];r[o]=(...c)=>{u.apply(r,c),t(s+c.map(i).join(" "))}}}
+return { failedLoadText, forwardConsole };
+})();
+
+
+window.addEventListener('unhandledrejection', (event) => {
+
+const failedLoad = failedLoadText(event.reason);
+setTimeout(() => {
+if (event.defaultPrevented || document.readyState === 'loading' || !window.innerHeight) return;
+for (const el of document.querySelectorAll('body *')) {
+if (el.getBoundingClientRect().height > 0) return;
+}
+if (document.body?.innerText.trim()) return;
+realParent.postMessage({ type: 'console', message: 'Uncaught Error: ' + (event.reason?.message || failedLoad || event.reason) }, '*');
+}, 1000);
+});
+
+try {
+(() => {
+const u=URL;function guardAgainstLeaving(t,d,g){const{navigation:n}=t;if(t===t.top||!(n instanceof t.EventTarget&&"currentEntry"in n))return()=>{};const{document:o,navigator:s}=t,i="userAgentData"in s,v=i?/^about:/:/^(?!https?:|data:|blob:)/,c=a=>{const{canIntercept:f,destination:l,downloadRequest:h}=a;if(a.defaultPrevented||!a.cancelable||f||h!==null||v.test(l.url)||(a.preventDefault(),!o.hasFocus()||!i&&o.activeElement?.matches(":read-write")))return;const e=new u(l.url),r=new u(o.baseURI);e.protocol==="blob:"||e.origin!==r.origin?s.userActivation?.isActive!==!1&&d(e.href):i&&e.hash&&e.pathname+e.search===r.pathname+r.search&&g?.(e.hash.slice(1))};return n.addEventListener("navigate",c),()=>n.removeEventListener("navigate",c)}
+guardAgainstLeaving(window, (href) => followLink(href, ""), (fragment) => {
+if (false) moveAddress(fragment);
+scrollToFragment(fragment, document.activeElement ?? document.documentElement);
+});
+})();
+} catch (e) {}
+
+
+try {
+(() => {
+function hearStoppedLinkClicks(o,l){const i=Reflect.get(o.EventTarget.prototype,"addEventListener"),r=o.setTimeout.bind(o);o.addEventListener("click",t=>{const s=t.target.closest?.("a, area[href], input, label, select, summary, textarea");if(!s?.matches("a, area")||!(t.isTrusted||s.hasAttribute("download")))return;const a=t.composedPath(),n=a.slice(a.indexOf(s),-1),c=e=>{e===t&&t.cancelBubble&&!t.defaultPrevented&&l(t,s)};for(const e of n)i.call(e,"click",c);r(()=>{for(const e of n)e.removeEventListener("click",c)})},!0)}
+hearStoppedLinkClicks(window, (event, linkEl) => {
+
+const href = resolvedHref(linkEl);
+const elsewhere = /^(https?|blob-request|data):/.test(href) && !href.startsWith(new RealURL(linkEl.baseURI).origin + "/");
+if (elsewhere && !linkEl.isContentEditable) onLinkClick(event);
+});
+})();
+} catch (e) {}
+
+try {
+if (false) (() => {
+const z=/^(text|search|url|tel|email|password|number|date|month|week|time|datetime-local)$/;function sendSubmitEvents(o,x){const{document:d,SubmitEvent:K}=o,{apply:C,get:m,getPrototypeOf:D}=Reflect,{stringify:I}=JSON,{max:R}=Math,q=String,s=o.HTMLFormElement.prototype,V=o.Document.prototype,p=m(s,"requestSubmit");let M=!p;const u=d.createElement("form");if(u.addEventListener("submit",t=>{M=!0,t.preventDefault(),t.stopPropagation()}),d.documentElement.append(u),u.requestSubmit?.(),u.remove(),M)return()=>{};const k=o.setTimeout.bind(o),_=o.clearTimeout.bind(o),c=(t,e)=>m(s,e,t),E=new WeakSet,H=t=>/^(submit|image)$/.test(t.type),f=(t,e)=>{if(E.has(t)||!c(t,"isConnected"))return;const n=V.hasFocus.call(d)?"reportValidity":"checkValidity";E.add(t);const r=(c(t,"noValidate")||e?.formNoValidate||s[n].call(t))&&s.dispatchEvent.call(t,new K("submit",{bubbles:!0,cancelable:!0,submitter:e}));E.delete(t),r&&(e?.formMethod||c(t,"method"))==="dialog"&&s.closest.call(t,"dialog")?.close(e?.getAttribute("value")??void 0)},T=t=>t.composedPath().find(e=>e.tagName==="BUTTON"||e.tagName==="INPUT");let b=0,S=0;const O=t=>{b+=t.filter(({target:e,attributeName:n,oldValue:r})=>!n||s.getAttribute.call(e,n)!==r).length},g=new o.MutationObserver(O),h=t=>{O(g.takeRecords());const e=[...c(t,"elements")];return I([b,e.map(n=>[n.checked,q(n.value)])])},N=(t,e)=>{for(const n of[d,t.getRootNode()])g.observe(n,{subtree:!0,childList:!0,attributeOldValue:!0,characterData:!0});return _(S),S=k(()=>g.disconnect(),1e3),h(e)},v=()=>{b++};let L;const F=t=>{const e=T(t);L=t.type==="keydown"&&t.key==="Enter"&&e?.form?N(e,e.form):void 0},P=new WeakMap,W=t=>{const e=T(t);if(e?.form){const n=N(e,e.form);P.set(e,t.isTrusted&&!t.detail&&L||n)}},A=new WeakSet,y=o.EventTarget.prototype,U=Object.freeze({__proto__:null,apply(t,e,n){C(t,e,n),e&&n[0]==="click"&&A.add(e)}}),B=m(y,"addEventListener");y.addEventListener=new Proxy(B,U);const j=t=>{const e=x?.(t);return!!(e?e.onClick:t.onclick)},$=(t,e)=>{const n=t.composedPath(),r=R(n.indexOf(e.form),n.indexOf(e)+1),i=e.hasAttribute("type");return n.slice(0,r).some(l=>j(l)||!i&&A.has(l))},w=Object.entries({click:W,copy:v,DOMActivate:t=>{const e=T(t);t.isTrusted&&e?.form&&H(e)&&!e.matches(":disabled")&&!$(t,e)&&h(e.form)===P.get(e)&&f(e.form,e)},keydown:F,keypress:t=>{const e=t.composedPath()[0],{form:n}=e,r=a=>a.tagName==="INPUT"&&z.test(a.type);if(!t.isTrusted||t.key!=="Enter"||!n||!r(e))return;const i=e.getRootNode(),l=[...c(n,"elements"),...D(i).querySelectorAll.call(i,"input[type=image]")].filter(a=>a.form===n);if(l.filter(r).length===1&&!l.some(H)){const a=L;k(()=>{!t.defaultPrevented&&h(n)===a&&f(n,null)})}},keyup:F,focusin:v,submit:v});for(const[t,e]of w)o.addEventListener(t,e,!0);return s.requestSubmit=function(t){p.call(this,t),f(this,t??null)},()=>{for(const[t,e]of w)o.removeEventListener(t,e,!0);s.requestSubmit=p,y.addEventListener=B}}
+sendSubmitEvents(window);
+})();
+} catch (e) {}
+
+try {
+(() => {
+
+const { AbortController, getSelection, HTMLInputElement, InputEvent, Intl, navigator, setTimeout } = window;
+"use strict";var decimalComma=(()=>{var u=Object.defineProperty;var E=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var h=Object.prototype.hasOwnProperty;var L=(n,e)=>{for(var t in e)u(n,t,{get:e[t],enumerable:!0})},I=(n,e,t,o)=>{if(e&&typeof e=="object"||typeof e=="function")for(let a of w(e))!h.call(n,a)&&a!==t&&u(n,a,{get:()=>e[a],enumerable:!(o=E(e,a))||o.enumerable});return n};var T=n=>I(u({},"__esModule",{value:!0}),n);var R={};L(R,{keepDecimalCommas:()=>D});function m(n={}){Object.assign(s,n),navigator.platform==="iPhone"?A():(navigator.userAgent.includes("; wv)")||k())&&C()}function k(){return/Android.* Chrome\//.test(navigator.userAgent)&&navigator.language.startsWith("es-")&&navigator.language!=="es-CR"}function A(){v(()=>!0);let n,e=!1;window.addEventListener("keydown",t=>{n=t.key===","&&!t.repeat?t:void 0,e=!1},!0),window.addEventListener("beforeinput",t=>{e=t.data===""},!0),window.addEventListener("keyup",t=>{let o=d(t);n&&e&&M(n,t)&&o?.inputMode==="decimal"&&f()&&g(o)},!0)}function C(){let n=()=>l(navigator.language)&&!l();v(n);let e;for(let t of["beforeinput","textInput"])window.addEventListener(t,o=>{e=d(o)?.value},!0),window.addEventListener(t,o=>{let a=d(o);o.data===","&&a&&(o.defaultPrevented||t==="textInput")&&a.matches(":focus")&&a.value===e&&n()&&f()&&x(a)&&(o.preventDefault(),g(a))})}function x(n){return["beforeinput","textInput"].every(e=>n.dispatchEvent(new InputEvent(e,{data:".",inputType:"insertText",bubbles:!0,cancelable:!0,composed:!0})))}function d(n){let[e]=n.composedPath();return e instanceof HTMLInputElement&&e.type==="number"&&e.inputMode!=="numeric"&&!/^\d+$/.test(e.step)?e:void 0}function M(n,e){return e.key===n.key&&e.target===n.target&&e.timeStamp-n.timeStamp<2}function g(n){let e=n.value;document.execCommand("insertText",!1,"."),/^-?\d+$/.test(e)&&n.value===e&&P(n)}function P(n){let e=new AbortController,t={signal:e.signal};n.addEventListener("keydown",()=>{e.abort(),getSelection()?.modify("move","forward","lineboundary")},t);for(let o of["pointerdown","blur"])n.addEventListener(o,()=>e.abort(),t)}function l(n){return 1.5.toLocaleString(n).includes(",")}var s={},c={};function f(n=1/0){let{timeZone:e}=new Intl.DateTimeFormat().resolvedOptions(),t=c[e]??(c[e]=K(e));for(let o=0;o<n&&!(e in s);o++){let{done:a,value:i}=t.next();a&&(s[e]=i)}return s[e]}function v(n){let e=!1,t=()=>{f(20)===void 0&&setTimeout(t)};for(let o of["focusin","keydown"])window.addEventListener(o,a=>{!e&&d(a)&&(e=!0,setTimeout(()=>{n()&&t()}))},!0)}function*K(n){let e=n.replace("Kyiv","Kiev").replace("Ho_Chi_Minh","Saigon").replace("Nuuk","Godthab").replace("Faroe","Faeroe").replace("Argentina/",""),t="ABCDEFGHIJKLMNOPQRSTUVWXYZ".split(""),o=navigator.languages.join().match(/\b[A-Z]{2}\b/g)??[];for(let a of[...o,...t.flatMap(i=>t.map(r=>i+r))]){let i=new Intl.Locale(`und-${a}`),r=i.getTimeZones?.()??[];if(r.includes(n)||r.includes(e)){let{language:b,region:p}=i.maximize();return l(p==="PY"?"es-PY":`${b}-${p}`)}yield}return!1}var y=!1;function D(){y||(y=!0,m({"Africa/Johannesburg":!1,"America/Costa_Rica":!1,"America/La_Paz":!1}))}return T(R);})();
+decimalComma.keepDecimalCommas();
+})();
+} catch (e) {}
+
+try {
+(() => {
+const m=1e3,b=Reflect.apply;function lacksWebgl(e,l=Object.getOwnPropertyDescriptor(e.HTMLCanvasElement.prototype,"getContext")?.value){if(typeof e.WebGLRenderingContext!="function")return!0;if(typeof l!="function")return!1;const u=e.document.createElement("canvas"),o=b(l,u,["webgl"])??b(l,u,["experimental-webgl"]);return o instanceof e.WebGLRenderingContext&&o.getExtension("WEBGL_lose_context")?.loseContext(),o===null}function watchWebgl(e,l){const u=e.setTimeout.bind(e),o=e.HTMLCanvasElement.prototype,i=Object.getOwnPropertyDescriptor(o,"getContext"),f=i?.value;if(!i||typeof f!="function")return()=>{};let s=!1,d=!1,p=!1,c=null;const g=new WeakSet,h=new WeakSet,C=t=>{const{width:n,height:r}=t.getBoundingClientRect();return t.isConnected&&t.ownerDocument===e.document&&n>0&&r>0},a=()=>{d||(d=p)},L=(t,n,r)=>{if(n!=="webgl"&&n!=="webgl2"&&n!=="experimental-webgl"){r&&h.add(t);return}if(r){c=!0;return}s||g.has(t)||(c??(c=!lacksWebgl(e,f)),!c&&(g.add(t),e.addEventListener("error",a),e.addEventListener("unhandledrejection",a),p=!0,u(()=>{p=!1},0),u(()=>{!s&&!h.has(t)&&(d||C(t))&&(s=!0,l())},1e3)))};return Object.defineProperty(o,"getContext",{...i,value:function(...n){const r=b(f,this,n);try{L(this,n[0],r!==null)}catch{}return r}}),()=>{s=!0,e.removeEventListener("error",a),e.removeEventListener("unhandledrejection",a),Object.defineProperty(o,"getContext",i)}}
+watchWebgl(window, () => realParent.postMessage({ type: 'webglUnavailable' }, '*'));
+})();
+} catch (e) {}
+
+        try {
+          (() => {
+            // A page may have a class Element of its own.
+            const { Element, HTMLElement, ShadowRoot } = window;
+            "use strict";var unusedEscape=(()=>{var s=Object.defineProperty;var h=Object.getOwnPropertyDescriptor;var w=Object.getOwnPropertyNames;var b=Object.prototype.hasOwnProperty;var g=(e,t)=>{for(var o in t)s(e,o,{get:t[o],enumerable:!0})},v=(e,t,o,r)=>{if(t&&typeof t=="object"||typeof t=="function")for(let n of w(t))!b.call(e,n)&&n!==o&&s(e,n,{get:()=>t[n],enumerable:!(r=h(t,n))||r.enumerable});return e};var _=e=>v(s({},"__esModule",{value:!0}),e);var L={};g(L,{watchUnusedEscape:()=>S});var T=/^(checkbox|radio|range|button|submit|reset|image)$/i;function d(e){return document.designMode==="on"?!0:A(e.composedPath()[0]??e.target)}function A(e){if(!(e instanceof Element))return!1;let t=e.closest("input,textarea,select");return t!==null&&!(t.tagName==="INPUT"&&T.test(t.getAttribute("type")??""))?!0:e instanceof HTMLElement&&e.isContentEditable}var N=/Mac/.test(navigator.platform);var q=Object.freeze({__frame_escape:!0,__fc_escape:!0});function x(e){return e instanceof HTMLElement&&e.popover!=="manual"}function P(e){return[document,...e.filter(t=>t instanceof ShadowRoot)]}function u(e){if(document.fullscreenElement)return!0;let t=P(e),o=()=>t.some(r=>r.querySelector("dialog:modal")!==null);try{return o()||t.some(r=>Array.from(r.querySelectorAll("[popover]:popover-open")).some(x))}catch{try{return o()}catch{return!1}}}function f(e){return R(e)&&!d(e)}function R(e){return!(e.defaultPrevented||e.repeat||e.isComposing||e.keyCode===229||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey)}var a=new Set,m=new WeakSet,c={code:"",at:-1/0},M=10;typeof window<"u"&&(window.addEventListener("keydown",e=>{let{code:t,timeStamp:o}=e;(a.has(t)&&!e.metaKey||t===c.code&&o-c.at<M)&&m.add(e),a.add(t)},{capture:!0,passive:!0}),window.addEventListener("keyup",({code:e,key:t,timeStamp:o})=>{a.delete(e),c={code:e,at:o},t==="Meta"&&a.clear()},{capture:!0,passive:!0}),window.addEventListener("blur",()=>a.clear()));function p(e){return e.repeat||m.has(e)}var E=["keydown","keypress","keyup"];function S(e){let t=new WeakSet,o=EventTarget.prototype,r=Reflect.get(o,"addEventListener");r.call(window,"keydown",n=>{let i=n.composedPath();n instanceof KeyboardEvent&&n.key==="Escape"&&n.isTrusted&&!p(n)&&f(n)&&!u(i)&&!i.some(l=>t.has(l)||E.some(y=>Reflect.get(l,`on${y}`)))&&e()},!0),o.addEventListener=function(...n){let i=this??window;return E.includes(n[0])&&n[1]instanceof Object&&t.add(i),r.apply(i,n)}}return _(L);})();
+            unusedEscape.watchUnusedEscape(() => realParent.postMessage({ type: 'unusedEscape' }, '*'));
+          })();
+        } catch (e) {}
+
+
+forwardConsole(window.console, (line) => realParent.postMessage({ type: 'console', message: line }, '*'));
+})();
+</script>
+<style id="claude-scrollbar">@layer claude-scrollbar{*{scrollbar-width:thin}html{scrollbar-color:rgb(128 128 128 / 50%) transparent}}</style><style id="claude-safe-area">body{border-bottom:env(safe-area-inset-bottom,0px) solid transparent}</style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Happy New Year 2027 ✨</title>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@400;600;800&amp;family=Great+Vibes&amp;display=swap" rel="stylesheet">
+<style>
+:root{--sky:#140f3d;--gold:#ffc145;--pink:#ff4f8b;--paper:#fff8ef;--ink:#2b1d4a}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Baloo Da 2',sans-serif;background:linear-gradient(#0b0826,var(--sky) 60%,#3b1757) fixed;color:#fff;min-height:100vh;text-align:center}
+canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+main{position:relative;max-width:560px;margin:auto;padding:28px 16px 90px}
+h1{font-size:2.5rem;line-height:1.2;color:var(--gold);text-shadow:0 0 18px #ff9d2e88;font-weight:800}
+.card{background:var(--paper);color:var(--ink);border-radius:18px;padding:20px;margin:20px 0;text-align:left;box-shadow:0 12px 40px #0007}
+.card h2{color:#c4215f;font-size:1.3rem}
+.text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:1.1rem}
+input,textarea,select{width:100%;margin:6px 0;padding:11px;border:2px solid #e4d6f2;border-radius:10px;font:inherit;color:var(--ink);background:#fff}
+textarea{min-height:90px;resize:vertical}
+textarea.big{min-height:240px}
+button{font:inherit;font-weight:600;border:0;border-radius:30px;padding:12px 24px;margin:6px 3px;background:var(--pink);color:#fff;cursor:pointer}
+button.wa{background:#128c4a}
+.gift{font-size:7rem;background:none;animation:bob 1.8s ease-in-out infinite}
+@keyframes bob{50%{transform:translateY(-12px) rotate(5deg)}}
+.hide{display:none!important}
+#music{position:fixed;right:14px;bottom:14px;z-index:3}
+@media(prefers-reduced-motion:reduce){.gift{animation:none}}
+.env{position:absolute;left:50%;top:55%;width:240px;height:150px;translate:-50% -50%;padding:0;margin:0;border-radius:8px;background:#e8456f;perspective:600px;animation:bob 2s ease-in-out infinite}
+.env i{position:absolute;inset:0}
+.flap{background:#ff7398;clip-path:polygon(0 0,100% 0,50% 62%);transform-origin:top;transition:transform .7s;z-index:3}
+.front{background:#ff5c87;clip-path:polygon(0 0,50% 58%,100% 0,100% 100%,0 100%);z-index:2}
+.note{background:#fff8ef;margin:12px;color:#c4215f;font-style:normal;font-size:1.3rem;padding-top:14px;transition:transform 1s .6s;z-index:1}
+.env.open{animation:none}.env.open .flap{transform:rotateX(180deg);z-index:0}.env.open .note{transform:translateY(-95px)}
+.beat{animation:beat .7s ease-in-out infinite}
+@keyframes beat{50%{transform:scale(1.07)}}
+#show:not(.hide)>*{animation:rise .9s both}
+#show>:nth-child(3){animation-delay:.4s!important}#show>:nth-child(n+4){animation-delay:.8s!important}
+@keyframes rise{from{opacity:0;transform:translateY(50px) scale(.9)}}
+@media(prefers-reduced-motion:reduce){.env,.beat,#show>*{animation:none!important}}
+.lan{width:1em;height:1.3em;position:relative;border-radius:48% 48% 22% 22%/40% 40% 14% 14%;background:repeating-linear-gradient(90deg,transparent 0 .22em,#8a250022 .22em .24em),radial-gradient(ellipse at 50% 92%,#fffde6,#ffd36a 25%,#ff8a2a 62%,#c2411c);box-shadow:0 0 .4em #ffab3d,0 0 1.3em #ff7a1a88}
+.lan::after{content:"";position:absolute;left:36%;bottom:-.08em;width:28%;height:.2em;border-radius:50%;background:#fff6b0;box-shadow:0 0 .25em .12em #ffb52e;animation:flick .18s infinite alternate}
+@keyframes flick{to{transform:scale(.8,1.4)}}
+#show>*{margin-bottom:30px}
+#who{font-size:3rem;font-weight:800;line-height:1.3;overflow-wrap:anywhere;text-shadow:0 0 20px var(--pink)}
+.letter{font-size:1.15rem;line-height:1.8}.letter h3{color:var(--gold);margin-top:24px}#sign{margin-top:24px;color:var(--gold)}
+input.line{background:transparent;color:#fff;border:0;border-bottom:2px solid #fff6;border-radius:0;text-align:center}
+.word{display:inline-block;max-width:100%;animation:word .9s ease-out both}
+@keyframes word{from{opacity:0;transform:translateY(10px);filter:blur(5px)}}
+#gate:not(.hide)>*{animation:rise 1.1s ease-out both}#gate>p{animation-delay:.6s!important}
+@media(prefers-reduced-motion:reduce){.word,#gate>*{animation:none!important}}
+#door{position:relative;display:block;width:230px;height:320px;margin:30px auto;padding:0;border:10px solid #7b4a22;border-radius:120px 120px 6px 6px;background:radial-gradient(#fff6c9,#ffc145 60%,#ff7a3a);perspective:700px;overflow:hidden}
+#door span{font-size:2rem;color:#7a2150}
+#door i{position:absolute;top:0;bottom:0;width:50%;background:repeating-linear-gradient(90deg,#8a4f24 0 26px,#74401c 26px 30px);transition:transform 1.7s ease-in-out}
+#door i:nth-of-type(1){left:0;transform-origin:left;border-right:2px solid #3d1f0c}#door i:nth-of-type(2){right:0;transform-origin:right}
+#door i::after{content:"";position:absolute;top:52%;width:12px;height:12px;border-radius:50%;background:#ffd35c;right:10px}#door i:nth-of-type(2)::after{left:10px}
+#door.open i:nth-of-type(1){transform:rotateY(-105deg)}#door.open i:nth-of-type(2){transform:rotateY(105deg)}
+.jar{position:absolute;left:50%;bottom:0;translate:-50%;width:140px;height:150px;border:3px solid #cfe9ff99;border-radius:30px 30px 40px 40px;background:#cfe9ff14;pointer-events:none}
+.jar::before{content:"";position:absolute;top:-22px;left:22%;width:56%;height:18px;border:3px solid #cfe9ff99;border-radius:6px}
+.flame{transform-origin:50px 112px;animation:flick .16s infinite alternate}
+#who{font-family:'Great Vibes',cursive,'Baloo Da 2';font-size:4rem!important;color:var(--gold);padding:8px;animation:write 3.5s 1s both}
+@keyframes write{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}
+.env{background:linear-gradient(135deg,#b8860b,#ffd86b 45%,#c99a2e);box-shadow:0 0 35px #ffcf4d99}
+.flap{background:linear-gradient(#fff0a8,#e0ab2b)}.front{background:linear-gradient(20deg,#d79b1e,#ffe27a 55%,#c8901c)}.note{color:#8a5a00}
+.under{position:absolute;bottom:10px;width:100%;color:#ffe08a;font-size:1.2rem}
+@keyframes hue{to{filter:hue-rotate(360deg)}}
+.gold{background:linear-gradient(110deg,#c99a2e,#ffe68a,#c99a2e) 0/200%;color:#3a2500;box-shadow:0 0 24px #ffcf4d88;animation:shine 2.5s linear infinite}
+@keyframes shine{to{background-position:200%}}
+.big-wish{font-size:1.4rem;color:#ffe9b0}
+#mp:not(.hide),#rp:not(.hide){animation:rise .9s ease-out}
+#mp .letter{background:linear-gradient(#fff6d8,#ffe9ab);color:#4a2c00;border:3px double #b8860b;border-radius:16px;padding:24px 18px;margin-bottom:20px;box-shadow:0 0 40px #ffcf4d66}
+#mp .letter h3,#mp #sign{color:#9a6200}
+@media(prefers-reduced-motion:reduce){.gold,#mp,#rp{animation:none!important}}
+body{background:linear-gradient(165deg,#070a24,#10305e 30%,#2c1a5e 52%,#7a2a62 74%,#d0705f 100%) fixed}
+body::before{content:"";position:fixed;inset:-20%;pointer-events:none;background:radial-gradient(40% 30% at 20% 30%,#1fb6c944,transparent),radial-gradient(40% 30% at 80% 60%,#ff5c9d44,transparent),radial-gradient(35% 25% at 60% 15%,#8d6bff44,transparent);animation:aurora 14s ease-in-out infinite alternate}
+@keyframes aurora{to{transform:translate(8%,-6%) scale(1.15)}}
+.env{background:#d9ab72;box-shadow:0 14px 30px #0006}.flap{background:#e8c08a}.front{background:linear-gradient(20deg,#cf9d61,#e3b57b)}.note{color:#6b4320}.under{color:#f3d2a4}
+h1{letter-spacing:.5px;text-shadow:0 2px 0 #a5661c,0 0 30px #ffb13b99}
+.card{border-radius:24px;border:1px solid #ffffff99;background:linear-gradient(160deg,#fffaf3,#fdeef6)}
+.help{display:block;margin-top:10px;color:#7a5a8c;line-height:1.4}
+#door{width:250px;height:360px;border:8px solid #d9a441;border-radius:130px 130px 8px 8px;box-shadow:0 0 0 4px #5a3310,0 0 60px #ffc14588,0 30px 50px #0009;transition:transform 1.9s ease-in,box-shadow 1.9s}
+#door span{display:block;font-size:2.6rem;font-weight:800;color:#8a2a55;animation:beat 1.6s ease-in-out infinite}
+#door i{background:radial-gradient(circle at 50% 22%,#ffd978 0 3px,transparent 4px),linear-gradient(#0000 8%,#e0b15c 8% 9%,#0000 9% 91%,#e0b15c 91% 92%,#0000 92%),repeating-linear-gradient(90deg,#5b2c3f 0 22px,#4a2233 22px 25px);transition:transform 1.8s cubic-bezier(.6,0,.3,1)}
+#door.open{transform:scale(1.3);box-shadow:0 0 0 4px #5a3310,0 0 160px 50px #ffe9a8}
+#flash{position:fixed;inset:0;background:radial-gradient(#fff8d8,#ffc14500 70%);opacity:0;pointer-events:none;z-index:5}
+#flash.go{animation:flash 1.3s 1.2s}
+@keyframes flash{50%{opacity:1}}
+@media(prefers-reduced-motion:reduce){body::before,#door span,#flash.go{animation:none}}
+#door{background:radial-gradient(circle at 50% 45%,#fffdf0 0 12%,#ffe28a 32%,#e9a825 62%,#8a4b0c)}
+#door::before{content:"";position:absolute;left:-60%;top:-30%;width:220%;height:160%;background:repeating-conic-gradient(#fff8 0 6deg,#0000 6deg 18deg);animation:spin 18s linear infinite;mask:radial-gradient(#000 10%,#0000 65%);-webkit-mask:radial-gradient(#000 10%,#0000 65%)}
+#door::after{content:"✦     ✧\A\A  ✧       ✦\A\A\A\A✦   ✧";white-space:pre;position:absolute;inset:50px 0 0;color:#fff;font-size:1.6rem;line-height:1.7;animation:twinkle 1.2s ease-in-out infinite alternate}
+#door span{position:relative;font-size:3.4rem;color:#7a3b00;text-shadow:0 1px 0 #fff3b0,0 4px 0 #b97a12,0 10px 18px #6b3a0088}
+#door i{z-index:2}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes twinkle{from{opacity:.25}}
+@media(prefers-reduced-motion:reduce){#door::before,#door::after{animation:none}}
+.only{font-size:1.2rem;color:#ffe2b8;margin-top:10px}
+.front{background:linear-gradient(#0000,#0000) ,linear-gradient(20deg,#cf9d61,#e3b57b)}
+.env::after{content:"";position:absolute;inset:8px;border:2px dashed #7b4a2299;border-radius:6px;z-index:4;pointer-events:none;transition:opacity .4s}
+.seal{position:absolute;left:50%;top:58%;translate:-50% -50%;width:52px;height:52px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#d9475c,#8c1028);color:#ffe0a8;font-size:1.5rem;line-height:52px;z-index:5;box-shadow:0 3px 8px #0007;transition:transform .5s,opacity .5s}
+.env.open .seal{transform:scale(2);opacity:0}.env.open::after{opacity:0}
+</style>
+</head>
+<body id="artifacts-component-root-html">
+<canvas id="sky"></canvas>
+<div id="flash"></div>
+<main>
+<section id="make">
+  <h1>New Year surprise banao 🎆</h1>
+  <div class="card"><button type="button" id="tr" onclick="translateHelp()" style="float:right;padding:4px 14px">English</button><h2>📖 Kivabe korbe</h2><ol style="padding-left:20px"><li>Naam ar moner kotha likho.</li><li>Preview chepe nije dekhe nao.</li><li>Link banao chapo ar WhatsApp-e pathao.</li><li>Se dorja khulbe, kichu moja-r khela khelbe, chithi porbe ar reply debe.</li></ol></div>
+  <div class="card">
+    <input id="secret" placeholder="Gopon wish">
+    <input id="to" placeholder="Jake pathabe tar naam">
+    <input id="from" placeholder="Tomar naam">
+    <textarea id="msg" class="big" placeholder="Moner kotha likho, joto boro icche..."></textarea>
+    <textarea id="vow" placeholder="Notun bochorer promise"></textarea>
+    <textarea id="mem" placeholder="Amader smriti (ek line-e ekta)"></textarea>
+    <textarea id="why" placeholder="Se keno special (ek line-e ekta)"></textarea>
+    <input id="num" type="tel" placeholder="Tomar WhatsApp number (91 soho)">
+    <button onclick="build()">Link banao ✨</button>
+    <button onclick="preview()">Preview</button>
+    <button class="gold" onclick="saveFile()">📄 HTML file banao</button>
+    <p id="saved"></p>
+    <div id="out" class="hide">
+      <textarea id="link" readonly=""></textarea>
+      <button onclick="copy()" id="cp">Link copy koro</button>
+      <button class="wa" onclick="share()">WhatsApp-e pathao</button>
+    </div>
+  </div>
+</section>
+
+<section id="gate" class="hide">
+  <h1 id="hello"></h1>
+  <p class="only">Ei surprise-ta shudhu tomar jonno banano 💝</p>
+  <button id="door" onclick="openGift()" aria-label="Dorja kholo"><span>✨2027✨</span><i></i><i></i></button>
+  <p>Dorja-ta chhuye kholo 👆</p>
+</section>
+
+<section id="quest" class="hide"><h1 id="qt"></h1><p id="qh"></p><div id="area" style="position:relative;height:380px;margin-top:20px"></div></section>
+
+<section id="show" class="hide">
+  <div><h1>Happy New Year 2027</h1><p id="who"></p></div>
+  
+  <p class="big-wish">Notun bochor, notun golpo 🌟</p>
+  <button class="gold" onclick="page('mp')">💌 Tomar chithi poro</button>
+</section>
+
+<section id="mp" class="hide">
+  <div class="letter"><p id="dear"></p><p class="text" id="vmsg"></p>
+    <div id="bvow"><h3>Amar promise</h3><p class="text" id="vvow"></p></div>
+    <div id="bmem"><h3>Amader smriti</h3><p class="text" id="vmem"></p></div>
+    <div id="bwhy"><h3>Tumi keno special</h3><p class="text" id="vwhy"></p></div>
+    <p id="sign"></p>
+  </div>
+  <div id="bsec"><p class="text" id="vsec">Button chepe dhore dekho.</p><button id="hold">Gopon wish (chepe dhoro)</button></div>
+  <button class="gold" onclick="page('rp')">Amake reply dao ➜</button>
+</section>
+
+<section id="rp" class="hide"><h1>Tomar reply 💌</h1><p>Moner kotha likho, ekta sundor photo toiri hobe.</p>
+  <textarea id="reply" class="big" placeholder="Ekhane likho..."></textarea>
+  <button class="gold" onclick="makeCard()">✨ Photo banao</button>
+  <div id="made" class="hide"><img id="shot" alt="Tomar reply card" style="width:100%;border-radius:16px;margin:12px 0"><button class="wa" onclick="shareCard()">Photo share koro 📤</button><button class="wa" onclick="openChat()">Sorasori chat kholo 💬</button><p id="how"></p></div><button onclick="page('mp')">⬅ Fire jao</button>
+</section>
+</main>
+<button id="music" class="hide" onclick="toggle()">🎵 Gaan</button><button id="next" class="hide" onclick="nextSong()" style="position:fixed;left:14px;bottom:14px;z-index:3">⏭ Porer gaan</button>
+<audio id="song" src="songs/song1.mp3" preload="auto"></audio>
+
+<script>window.BAKED={"to":"Shreyoshi💞","from":"Ishan","msg":"Notun bochorer onek onek shubhechha tomake! ❤️✨\n\nAgami bochor tomar jibone emon kichu muhurto niye ashuk, jegulo tomar mukhe hasi photabe. Tomar protita shopno aste aste puron hok, protita din sundor hok, ar kono dukkho jeno tomar hasir karon hoye na daray.\n\nEkta kotha mone rekho, jibone sob manush hoyto sobsomoy pashe thake na, kintu kichu manush dure thekeo moner ekta bishesh jayga dokhol kore rakhe. Tumi temoni ekjon hoye theko.\n\nAr notun bochore amar ekta chotto chawa, tomar jibone jotoi notun manush ashuk, tomar oi sundor hasita jeno kokhono bodle na jay.\n\nHAPPY NEW YEAR 2027! ❤️🥂\n\n\"Notun bochor mane shudhu calendar-er pata bodlano noy, notun kichu onubhuti, notun kichu shopno ar kichu manushke aro ektu beshi kore apon kore newar sujog. Hoyto sob kotha kokhono bola hoye uthbe na, kintu kichu manusher jonno moner moddhe thaka bhalolagata kokhono purono hoy na. Tumi bhalo theko, karon tomar bhalo thakatao karor ekta nirob khushir karon hote pare.\" ❤️","vow":"Ekta promise roilo, kokhono tomar bishwas bhangbo na. ❤️\nJotoi somoy bodlak, ami sobsomoy tomar pashe thakbo. 🥺✨","mem":"Tor mone pore sei diner kotha? Jedin amader prothom kotha hoyechilo group-e? Rat tokhon 10ta, tui group-e eli, nijer introduction dili, amrao dilam. Sei kotha bolte boltei tui ektu emotional hoye porechili, ar sei emotion thekei tor sathe amar porichoyta aro bhalo kore shuru hoy.\n\nTarpor aste aste tor sathe kotha bola, tor kotha shona, tor sathe olpo olpo kore somoy katano. Majhe kichudin kotha bondho-o chilo. Tarpor tor shorir kharap howar por thekei mone hoy amader moddhe abar bhalo kore kotha shuru hoy. Evabei onekta somoy kete gelo.\n\nMajhe amader onek jhogra hoyeche, onek bhul bojhabujhi hoyeche. Tar moddhe amar bhul-o chilo, ami bar bar bhul korechi. Tarpor ekta third person-ke niyeo amader moddhe jhamela hoyechilo.\n\nKintu tarpor elo sei din, jedin tor sathe amar kotha bola, toke chena—sobkichu jeno notun ekta rup nilo. Kokhon je tor sathe eto gobhir emotional attachment toiri hoye gelo, seta nijeo bujhte parini.\n\nTarpor theke tor protita kotha, tor protita hasi amar kache alada gurutto pete shuru korlo. Tor sathe kotha bolle mone hoy, jibone notun kore kichu sundor onubhuti toiri hocche. Ekta sadharon porichoy theke tui kokhon je amar eto apon hoye geli, seta hoyto konodin bujhtei parini. ❤️","why":"Ar janis, tui amar kache eto special keno? Ami to agei bolechilam, ami meyeder sathe serokom kotha boli na. Tui amar life-er first female friend, jar moddhe ami eto bhalo ekta bondhutto peyechi. Tui amar care koris, amar protita kotha mon diye shunis, amake bujhis, ar proyojone bhalo advice-o dis.\n\nHoyto ei chotto chotto jinisgulor jonnoi tui amar kache eto special. Ar ami chai, tui amar kache sara jibon evabei special hoye thakis. ❤️","num":"+919832553024","secret":"I wish, tumi sara jibon evabei pashe theko, ar amader eksathe dekha shopno-ta khub taratari purno hok. ❤️✨"}</script>
+<script>
+/* clean copy of this page, taken before anything changes it */
+const SRC='<!DOCTYPE html>\n'+document.documentElement.outerHTML;
+const $=id=>document.getElementById(id);
+/* sound effects, made in the browser */
+let sfx,quiet=false;
+function unlock(){sfx=sfx||new(window.AudioContext||window.webkitAudioContext)();sfx.resume()}
+function tone(f,d=.5,v=.12,at=0,end=f){
+  if(!sfx||quiet)return;const t=sfx.currentTime+at,o=sfx.createOscillator(),g=sfx.createGain();
+  o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(end,t+d);
+  g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(g).connect(sfx.destination);o.start(t);o.stop(t+d);
+}
+function noise(d,v,freq,at=0){
+  if(!sfx||quiet)return;const t=sfx.currentTime+at,b=sfx.createBuffer(1,sfx.sampleRate*d,sfx.sampleRate),a=b.getChannelData(0);
+  for(let i=0;i<a.length;i++)a[i]=(Math.random()*2-1)*(1-i/a.length)**2;
+  const n=sfx.createBufferSource(),f=sfx.createBiquadFilter(),g=sfx.createGain();
+  n.buffer=b;f.type='lowpass';f.frequency.value=freq;g.gain.value=v;n.connect(f).connect(g).connect(sfx.destination);n.start(t);
+}
+const chime=()=>[660,880,1320].forEach((f,i)=>tone(f,.6,.1,i*.09));
+function boom(){noise(.9,.35,700);for(let i=0;i<10;i++)noise(.04,.12,6000,.25+Math.random()*.7)}
+const F=['to','from','msg','vow','mem','why','num','secret'];
+let data={};
+
+/* link data: compressed + base64url */
+async function pipe(bytes,stream){return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer())}
+/* short link: values only (no field names), compressed when that is smaller */
+async function pack(o){
+  const v=F.map(k=>o[k]||'');while(v.length&&!v[v.length-1])v.pop();
+  let b=new TextEncoder().encode(JSON.stringify(v)),tag='y';
+  if(window.CompressionStream){const c=await pipe(b,new CompressionStream('deflate-raw'));if(c.length<b.length){b=c;tag='z'}}
+  let s='';b.forEach(x=>s+=String.fromCharCode(x));
+  return tag+btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+async function unpack(t){
+  let b=Uint8Array.from(atob(t.slice(1).replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+  if(t[0]==='z')b=await pipe(b,new DecompressionStream('deflate-raw'));
+  const v=JSON.parse(new TextDecoder().decode(b));
+  return Array.isArray(v)?Object.fromEntries(F.map((k,i)=>[k,v[i]||''])):v;
+}
+const read=()=>Object.fromEntries(F.map(k=>[k,$(k).value.trim()]));
+async function build(){
+  if(!/^https?:$/.test(location.protocol))return alert('Ei file-ta phone theke khola ache, tai link kaj korbe na. Age hosting-e upload kore oi site theke link banao.');
+  $('link').value=location.origin+location.pathname+'#s='+await pack(read());
+  $('out').classList.remove('hide');
+}
+function copy(){
+  $('link').select();
+  navigator.clipboard?navigator.clipboard.writeText($('link').value):document.execCommand('copy');
+  $('cp').textContent='Copied ✔';
+}
+function share(){open('https://wa.me/?text='+encodeURIComponent('A surprise for you 🎁\n'+$('link').value))}
+function preview(){data=read();gate()}
+function gate(){
+  $('make').classList.add('hide');$('gate').classList.remove('hide');
+  $('hello').textContent=(data.to||'Friend')+', tomar jonno ekta surprise!';
+}
+function reveal(){
+  $('quest').classList.add('hide');for(let i=1;i<6;i++)setTimeout(party,i*1800);
+  $('gate').classList.add('hide');$('show').classList.remove('hide');
+  $('who').textContent=data.to||'Bondhu';
+  $('dear').textContent='Priyo '+(data.to||'bondhu')+',';
+  type($('vmsg'),data.msg||'Notun bochor khub anonde katuk! ✨');
+  $('bsec').classList.toggle('hide',!data.secret);
+  $('sign').textContent=data.from?'Iti, '+data.from+' ❤️':'';
+  ['vow','mem','why'].forEach(k=>{
+    $('v'+k).textContent=data[k]||'';$('b'+k).classList.toggle('hide',!data[k]);
+  });
+  party();
+}
+const area=$('area');
+const heart=(n,i)=>{const t=i/n*Math.PI*2;return[50+2.7*16*Math.sin(t)**3,46-2.7*(13*Math.cos(t)-5*Math.cos(2*t)-2*Math.cos(3*t)-Math.cos(4*t))]};
+function openGift(){
+  if($('door').classList.contains('open'))return;
+  unlock();$('door').classList.add('open');shower(['🌹','🌸','✨'],24);$('flash').classList.add('go');[262,330,392,523].forEach((f,i)=>tone(f,2,.08,i*.25));noise(1.6,.25,350);chime();
+  wanted=true;$('song').play().catch(()=>{});
+  setTimeout(()=>{$('gate').classList.add('hide');$('quest').classList.remove('hide');letter()},1900);
+}
+function stage(title,hint){chime();
+  [$('qt'),$('qh'),area].forEach((el,i)=>el.animate([{opacity:0,transform:'translateY(24px)'},{opacity:1,transform:'none'}],{duration:800,delay:i*200,easing:'cubic-bezier(.2,.7,.2,1)',fill:'backwards'}));$('qt').textContent=title;$('qh').textContent=hint;area.innerHTML=''}
+function add(html,css,fn){const b=document.createElement('button');b.innerHTML=html;b.style.cssText=css;if(fn)b.onclick=()=>fn(b);area.append(b);return b}
+const later=f=>{party();setTimeout(f,1100)};
+function letter(){
+  stage('Tomar chithi','Kham-er opor tap kore kholo');
+  add('<i class="note">Tomar jonno 💖</i><i class="front"></i><i class="flap"></i><b class="seal">❤</b>','',b=>{b.disabled=true;b.classList.add('open');party();chime();shower(['💖','✨','🌸','💛'],28);setTimeout(()=>{party();wishSound()},900);setTimeout(draw,2400)}).className='env';
+  const n=document.createElement('p');n.className='under';n.textContent='Tomar jonno ekta golden chithi esheche ✨';area.append(n);
+}
+function draw(){
+  stage('Ekta heart anko','Angul diye dot-gulor opor ghurao');
+  const k=document.createElement('canvas');k.width=k.height=320;
+  k.style.cssText='position:static;display:block;margin:auto;width:320px;max-width:100%;height:auto;pointer-events:auto;touch-action:none';area.append(k);
+  const g=k.getContext('2d'),N=120,pts=Array.from({length:N},(_,i)=>heart(N,i).map(v=>v*3.2)),hit=new Set;
+  let down=false,done=false;
+  function paint(){
+    g.clearRect(0,0,320,320);g.lineCap=g.lineJoin='round';
+    g.setLineDash([2,10]);g.lineWidth=5;g.strokeStyle='#c9a7d8';g.beginPath();pts.forEach(q=>g.lineTo(...q));g.closePath();g.stroke();
+    g.setLineDash([]);g.lineWidth=9;g.strokeStyle='#ff4f8b';g.shadowColor='#ff4f8b';g.shadowBlur=14;g.beginPath();
+    pts.forEach((q,i)=>{if(hit.has(i)){g.moveTo(...q);g.lineTo(...pts[(i+1)%N])}});g.stroke();g.shadowBlur=0;
+  }
+  function touch(e){
+    if(!down||done)return;const b=k.getBoundingClientRect(),x=(e.clientX-b.left)*320/b.width,y=(e.clientY-b.top)*320/b.height;
+    pts.forEach((q,i)=>{if(Math.hypot(q[0]-x,q[1]-y)<26)hit.add(i)});paint();
+    if(hit.size>=N*.9){done=true;pts.forEach((_,i)=>hit.add(i));paint();g.fillStyle='#ff4f8b99';g.beginPath();pts.forEach(q=>g.lineTo(...q));g.fill();k.classList.add('beat');later(stars)}
+  }
+  k.onpointerdown=e=>{down=true;k.setPointerCapture(e.pointerId);touch(e)};
+  k.onpointermove=touch;k.onpointerup=k.onpointercancel=()=>down=false;
+  paint();
+}
+function stars(){
+  stage('Tara diye heart','Prottek tara-te tap kore jalao');
+  let left=14;
+  for(let i=0;i<14;i++){const[x,y]=heart(14,i);
+    add('☆',`position:absolute;left:${x}%;top:${y}%;translate:-50% -50%;padding:0;margin:0;background:none;font-size:2rem;color:#fff`,b=>{{const f=[523,523,659,784,659,784,880,784,1047,988,880,1047,1175,1319][14-left]||1047;tone(f,1,.18);tone(f*2,.7,.06);tone(f*3,.3,.03)}b.textContent='🌟';b.disabled=true;b.animate([{scale:1},{scale:2.2,rotate:'180deg'},{scale:1,rotate:'360deg'}],600);if(!--left){
+        const v='http://www.w3.org/2000/svg',g=document.createElementNS(v,'svg'),line=document.createElementNS(v,'polygon');
+        g.setAttribute('viewBox','0 0 100 100');g.setAttribute('preserveAspectRatio','none');g.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
+        line.setAttribute('points',Array.from({length:14},(_,j)=>heart(14,j).join(',')).join(' '));
+        for(const[a,val]of[['fill','none'],['stroke','#ff7aa8'],['stroke-width','1'],['pathLength','1'],['stroke-dasharray','1']])line.setAttribute(a,val);
+        g.append(line);area.append(g);line.animate([{strokeDashoffset:1},{strokeDashoffset:0}],{duration:1500,fill:'forwards'});
+        setTimeout(()=>g.classList.add('beat'),1500);wishSound();setTimeout(catching,3200);
+      }}).animate([{left:Math.random()*100+'%',top:'120%',opacity:0},{}],{duration:700+i*90,easing:'ease-out'})}
+}
+function catching(){
+  stage('Jonaki dhoro','6-ta jonaki-te tap kore botole bhoro');
+  let left=6;const rnd=()=>8+Math.random()*78+'%',top=()=>4+Math.random()*48+'%';
+  const jar=document.createElement('div');jar.className='jar';area.append(jar);
+  for(let i=0;i<6;i++){
+    const f=add('',`position:absolute;left:${rnd()};top:${top()};width:30px;height:30px;padding:0;margin:0;background:radial-gradient(#f6ff9a 25%,#d2ff5a55 50%,transparent 70%);transition:left 1.6s,top 1.6s;animation:hue ${3+i*.5}s linear infinite`,b=>{tone(500,.25,.15,0,1400);clearInterval(t);b.disabled=true;b.style.pointerEvents='none';b.style.transition='all .9s';b.style.left=40+Math.random()*14+'%';b.style.top=70+Math.random()*16+'%';$('qh').textContent=--left+' ta baki';if(!left){area.style.background='';later(blow)}});
+    const t=setInterval(()=>{f.style.left=rnd();f.style.top=top()},1700);
+  }
+}
+function blow(){
+  area.style.background='';
+  stage('Fu diye lantern orao','Mic chalu koro, Allow dao, tarpor phone-er niche fu dao');
+  const l=document.createElement('div');l.innerHTML=lan();l.style.cssText='width:150px;margin:10px auto;filter:drop-shadow(0 0 22px #ff9d2e)';area.append(l);
+  let done=false,stream,ac,wait;
+  /* if the mic is blocked, silent or never answers, nobody gets stuck */
+  const fallback=b=>{if(done)return;quiet=false;b.textContent='Lantern orao 🏮';b.disabled=false;$('qh').textContent='Mic cholche na? Button chepei orao';b.onclick=()=>{$('song').play().catch(()=>{});fly()}};
+  const fly=()=>{
+    if(done)return;done=true;clearTimeout(wait);quiet=false;tone(180,2.5,.15,0,900);noise(2,.2,1200);
+    stream&&stream.getTracks().forEach(t=>t.stop());ac&&ac.close();
+    rise(l,7000,0);embers(l,4500);
+    party();setTimeout(reveal,6500);
+    for(let i=0;i<9;i++){const m=document.createElement('div'),w=30+Math.random()*55;m.innerHTML=lan();
+      m.style.cssText=`position:fixed;left:${Math.random()*85}%;top:100%;width:${w}px;pointer-events:none;z-index:4;filter:drop-shadow(0 0 12px #ff9d2e)`;
+      document.body.append(m);rise(m,7000+Math.random()*3000,i*350);setTimeout(()=>m.remove(),13500)}
+  };
+  add('🎤 Mic chalu koro','display:block;margin:8px auto',async b=>{
+    b.disabled=true;$('song').pause();quiet=true;wait=setTimeout(()=>fallback(b),15000);
+    try{
+      ac=new(window.AudioContext||window.webkitAudioContext)();
+      stream=await navigator.mediaDevices.getUserMedia({audio:{noiseSuppression:false,echoCancellation:false,autoGainControl:false}});
+      const an=ac.createAnalyser();an.fftSize=1024;ac.createMediaStreamSource(stream).connect(an);await ac.resume();
+      clearTimeout(wait);wait=setTimeout(()=>fallback(b),25000);
+      const d=new Float32Array(an.fftSize),from=Date.now();let n=0;b.textContent='Ebar fu dao! 💨';
+      (function listen(){
+        if(done)return;an.getFloatTimeDomainData(d);
+        const v=Math.sqrt(d.reduce((a,x)=>a+x*x,0)/d.length);
+        l.style.rotate=Math.min(v*150,30)+'deg';
+        n=v>(Date.now()-from>12000?.07:.12)?n+1:Math.max(0,n-1);
+        if(n>12){$('song').play().catch(()=>{});fly()}else requestAnimationFrame(listen);
+      })();
+    }catch(e){fallback(b)}
+  });
+}
+function page(id){['show','mp','rp'].forEach(k=>$(k).classList.add('hide'));$(id).classList.remove('hide');scrollTo(0,0);cancelAnimationFrame(scroller);if(id==='mp')autoScroll();chime()}
+let uid=0;
+function lan(){const g='lg'+(++uid);return `<svg viewBox="0 0 100 124" width="100%"><defs><radialGradient id="${g}" cx="50%" cy="88%" r="85%"><stop offset="0" stop-color="#fffbe0"/><stop offset=".3" stop-color="#ffd05c"/><stop offset=".72" stop-color="#ee6c20"/><stop offset="1" stop-color="#8f2710"/></radialGradient></defs><path d="M50 3C86 3 97 22 92 47L76 111Q50 120 24 111L8 47C3 22 14 3 50 3Z" fill="url(#${g})" opacity=".96"/><path d="M50 3Q22 40 36 115M50 3Q78 40 64 115M50 3V117M9 45Q50 58 91 45" stroke="#7a1f0844" fill="none"/><ellipse cx="50" cy="111" rx="26" ry="6" fill="#4d1608"/><ellipse class="flame" cx="50" cy="107" rx="7" ry="11" fill="#fff6a8"/></svg>`}
+function rise(el,ms,delay){
+  const d=Math.random()*60-30;
+  el.animate([0,1,2,3,4].map(i=>({transform:`translate(${d*i/4+(i%2?22:-8)}px,${-i*32}vh) rotate(${i%2?5:-5}deg) scale(${1-i*.13})`,opacity:i<4?1:0})),{duration:ms,delay,easing:'ease-in-out',fill:'forwards'});
+}
+function embers(el,ms){const t=setInterval(()=>{const b=el.getBoundingClientRect();sparks.push({x:b.left+b.width*(.3+Math.random()*.4),y:b.bottom,vx:Math.random()-.5,vy:-.3,l:.8,h:35+Math.random()*15})},80);setTimeout(()=>clearInterval(t),ms)}
+function wishSound(){
+  [523,659,784,1047].forEach((f,i)=>tone(f,1.6,.09,i*.12));
+  if(window.speechSynthesis&&!quiet){const u=new SpeechSynthesisUtterance('Happy New Year!');u.lang='en-US';u.rate=.85;u.pitch=1.2;speechSynthesis.speak(u)}
+}
+const HELP={
+  secret:['গোপন উইশ: বোতাম চেপে ধরলে তবেই দেখা যাবে।','Secret wish: shown only while the button is held.'],
+  to:['যাকে পাঠাবে তার নাম। শেষে বড় করে লেখা হবে।','Who it is for. Written large at the end.'],
+  from:['তোমার নাম। চিঠির নিচে থাকবে।','Your name. Signs the letter.'],
+  msg:['তোমার মূল মেসেজ। আলাদা পেজে দেখাবে।','Your main message. Shown on its own page.'],
+  vow:['নতুন বছরে কী কথা দিচ্ছ।','What you promise for the new year.'],
+  mem:['একসঙ্গে কাটানো স্মৃতি, প্রতি লাইনে একটা।','Shared memories, one per line.'],
+  why:['সে কেন তোমার কাছে বিশেষ।','Why they are special to you.'],
+  num:['তোমার WhatsApp নম্বর, রিপ্লাই এখানেই আসবে।','Your WhatsApp number. Replies come here.']};
+let lang=0;
+for(const k in HELP){const h=document.createElement('small');h.className='help';h.dataset.k=k;h.textContent=HELP[k][0];$(k).before(h)}
+function translateHelp(){lang=1-lang;document.querySelectorAll('.help').forEach(h=>h.textContent=HELP[h.dataset.k][lang]);$('tr').textContent=lang?'বাংলা':'English'}
+let scroller;
+function autoScroll(){
+  cancelAnimationFrame(scroller);let y=0,last;
+  const stop=()=>cancelAnimationFrame(scroller);
+  ['touchstart','wheel','pointerdown'].forEach(ev=>addEventListener(ev,stop,{once:true,passive:true}));
+  const step=t=>{if($('mp').classList.contains('hide'))return;if(last)y+=(t-last)*.035;last=t;scrollTo(0,y);
+    if(y<document.documentElement.scrollHeight-innerHeight)scroller=requestAnimationFrame(step)};
+  setTimeout(()=>{if(!$('mp').classList.contains('hide'))scroller=requestAnimationFrame(step)},4000);
+}
+/* writes a new HTML file that opens straight into the surprise */
+function saveFile(){
+  const d=read(),tag='<scr'+'ipt>',at=SRC.lastIndexOf(tag);
+  const baked=tag+'window.BAKED='+JSON.stringify(d).replace(/</g,'\\u003c')+'<\/scr'+'ipt>\n';
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([SRC.slice(0,at)+baked+SRC.slice(at)],{type:'text/html'}));
+  a.download='new-year-'+(d.to.replace(/[^\p{L}\p{M}\p{N}]+/gu,'-')||'surprise')+'.html';
+  a.click();
+  $('saved').textContent='File toiri! Downloads folder-e dekho: '+a.download;
+}
+let file,url;
+function wrap(g,text,max){
+  const out=[];
+  for(const para of text.split('\n')){let line='';
+    for(const word of para.split(' ')){
+      const test=line?line+' '+word:word;
+      if(g.measureText(test).width<=max){line=test;continue}
+      if(line)out.push(line);line='';
+      for(const ch of word){if(g.measureText(line+ch).width>max){out.push(line);line=''}line+=ch}
+    }out.push(line)}
+  return out;
+}
+function makeCard(){
+  const t=$('reply').value.trim();if(!t)return $('reply').focus();
+  const k=document.createElement('canvas'),g=k.getContext('2d'),F="'Baloo Da 2',sans-serif";
+  /* smaller type for very long replies keeps the photo light on any phone */
+  const size=t.length>1500?30:44,lh=size*1.6;g.font=size+'px '+F;
+  const lines=wrap(g,t,860);k.width=1080;k.height=Math.min(8000,Math.max(1350,560+lines.length*lh));
+  const H0=k.height,bg=g.createLinearGradient(0,0,1080,H0);
+  [[0,'#070a24'],[.35,'#10305e'],[.65,'#4a1f63'],[1,'#a3466a']].forEach(a=>bg.addColorStop(...a));
+  g.fillStyle=bg;g.fillRect(0,0,1080,H0);
+  for(let i=0;i<140;i++){g.fillStyle=`hsla(${35+Math.random()*25},100%,75%,${.2+Math.random()*.7})`;g.beginPath();g.arc(Math.random()*1080,Math.random()*H0,1+Math.random()*4,0,7);g.fill()}
+  g.strokeStyle='#e8b852';g.lineWidth=6;g.strokeRect(34,34,1012,H0-68);g.lineWidth=2;g.strokeRect(50,50,980,H0-100);
+  g.textAlign='center';g.fillStyle='#ffd36a';g.font='800 80px '+F;g.fillText('Happy New Year 2027',540,180);
+  g.fillStyle='#fff';g.font='44px '+F;g.fillText('✨ 🏮 ✨',540,265);
+  g.fillStyle='#fff6e2';g.fillRect(80,320,920,H0-500);
+  g.fillStyle='#4a2c00';g.font=size+'px '+F;lines.forEach((l,i)=>g.fillText(l,540,400+i*lh));
+  g.fillStyle='#ffd36a';g.font='600 46px '+F;
+  g.fillText((data.to||'Tomar bondhu')+' → '+(data.from||'Tomake'),540,H0-95,900);
+  k.toBlob(b=>{
+    file=new File([b],'new-year-reply.png',{type:'image/png'});
+    if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(b);$('shot').src=url;
+    $('made').classList.remove('hide');$('how').textContent='';chime();
+  },'image/png');
+}
+async function shareCard(){
+  if(navigator.canShare&&navigator.canShare({files:[file]})){
+    $('how').textContent='Share list theke WhatsApp ar '+(data.from||'bondhu')+'-ke bacho.';
+    try{await navigator.share({files:[file]})}catch(e){}
+    return;
+  }
+  const a=document.createElement('a');a.href=url;a.download=file.name;a.click();
+  $('how').textContent='Photo save koro (na hole photo-te chepe dhoro), tarpor WhatsApp-e pathao.';
+}
+function openChat(){
+  let n=(data.num||'').replace(/\D/g,'');if(n.length===10)n='91'+n;
+  const a=document.createElement('a');a.href=url;a.download=file.name;a.click();
+  $('how').textContent='Chat khulle 📎 chepe Gallery ba Downloads theke ei photo-ta pathao.';
+  open('https://wa.me/'+n,'_blank');
+}
+/* a few petals and hearts that clean themselves up */
+function shower(chars,count){
+  for(let i=0;i<count;i++){const e=document.createElement('div');e.textContent=chars[i%chars.length];
+    e.style.cssText=`position:fixed;top:-40px;left:${Math.random()*95}%;font-size:${1+Math.random()}rem;pointer-events:none;z-index:6`;document.body.append(e);
+    e.animate([{transform:'none'},{transform:`translate(${Math.random()*100-50}px,105vh) rotate(${Math.random()*540}deg)`}],{duration:2800+Math.random()*2000,delay:Math.random()*900,fill:'backwards'}).onfinish=()=>e.remove()}
+}
+$('reply').oninput=()=>$('made').classList.add('hide');
+function tick(){
+  let s=Math.floor((new Date(2027,0,1)-Date.now())/1000);
+  $('count').textContent=s>0?`⏳ ${Math.floor(s/86400)}d ${Math.floor(s/3600)%24}h ${Math.floor(s/60)%60}m ${s%60}s until 2027`:'✨ 2027 is here! ✨';
+}
+let track=1,wanted=false;
+$('song').oncanplay=()=>{$('music').classList.remove('hide');$('next').classList.remove('hide');if(wanted)$('song').play().catch(()=>{})};
+function nextSong(){track++;wanted=true;$('song').src=`songs/song${track}.mp3`}
+$('song').onended=nextSong;
+$('song').onerror=()=>{if(track>1){track=1;$('song').src='songs/song1.mp3'}};
+const hold=$('hold');
+hold.onpointerdown=()=>{$('vsec').textContent=data.secret;party()};
+hold.onpointerup=hold.onpointerleave=hold.onpointercancel=()=>$('vsec').textContent='Button chepe dhore dekho.';
+hold.oncontextmenu=e=>e.preventDefault();hold.style.userSelect='none';hold.style.touchAction='none';
+addEventListener('click',e=>{if(!e.target.closest('button,input,textarea,select,.card'))rockets.push({x:e.clientX,y:H,top:e.clientY,h:Math.random()*360})});
+function type(el,t){
+  const w=t.split(/(\s+)/),step=Math.min(.09,8/w.length);el.textContent='';
+  w.forEach((part,i)=>{if(!part.trim())return el.append(part);const e=document.createElement('span');e.className='word';e.textContent=part;e.style.animationDelay=1+i*step+'s';el.append(e)});
+}
+function toggle(){const a=$('song');a.paused?a.play():a.pause()}
+
+/* sky: fireworks, fireflies, shooting stars */
+const c=$('sky'),x=c.getContext('2d');let W,H,sparks=[],rockets=[],star=null;
+function size(){W=c.width=innerWidth;H=c.height=innerHeight}size();onresize=size;
+const flies=Array.from({length:10},()=>({x:Math.random()*W,y:Math.random()*H,a:Math.random()*7}));
+const launch=()=>tone(300,.6,.03,0,1500)||rockets.push({x:W*(.15+Math.random()*.7),y:H,top:H*(.1+Math.random()*.35),h:Math.random()*360});
+function party(){for(let i=0;i<8;i++)setTimeout(launch,i*250)}
+setInterval(()=>{if(!document.hidden)launch()},1400);
+function dot(px,py,r,color){x.fillStyle=color;x.beginPath();x.arc(px,py,r,0,7);x.fill()}
+function frame(){
+  if(sparks.length>700)sparks.splice(0,sparks.length-700);
+  x.globalCompositeOperation='destination-out';x.fillStyle='rgba(0,0,0,.25)';x.fillRect(0,0,W,H);x.globalCompositeOperation='source-over';
+  flies.forEach(f=>{f.a+=.02;f.x=(f.x+Math.cos(f.a)*.5+W)%W;f.y=(f.y+Math.sin(f.a*.7)*.5+H)%H;
+    const g=.4+.6*Math.abs(Math.sin(f.a*2));
+    dot(f.x,f.y,7,`hsla(${(Date.now()/30+f.a*40)%360},100%,65%,${g*.15})`);dot(f.x,f.y,2,`hsla(${(Date.now()/30+f.a*40)%360},100%,75%,${g})`)});
+  rockets=rockets.filter(r=>{r.y-=8;dot(r.x,r.y,2.5,'#fff');if(r.y>r.top)return true;boom();
+    for(let i=0;i<30;i++){const a=i/30*6.283;sparks.push({x:r.x,y:r.y,vx:Math.cos(a)*1.6,vy:Math.sin(a)*1.6,l:1,h:50})}
+    for(let i=0;i<60;i++){const a=i/60*6.283,v=1+Math.random()*3.5;sparks.push({x:r.x,y:r.y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,l:1,h:r.h+Math.random()*40})}});
+  sparks=sparks.filter(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=.04;p.vx*=.98;p.l-=.014;
+    if(p.l<=0)return false;dot(p.x,p.y,2,`hsla(${p.h},100%,65%,${p.l})`);return true});
+  if(!star&&Math.random()<.006)star={x:Math.random()*W,y:Math.random()*H*.4,l:1};
+  if(star){x.strokeStyle=`rgba(255,255,255,${star.l})`;x.beginPath();x.moveTo(star.x,star.y);x.lineTo(star.x-60,star.y-25);x.stroke();
+    star.x+=9;star.y+=4;star.l-=.02;if(star.l<=0)star=null}
+  requestAnimationFrame(frame);
+}
+frame();
+
+if(window.BAKED){data=window.BAKED;$('make').classList.add('hide');gate()}
+else if(location.hash.startsWith('#s='))unpack(location.hash.slice(3)).then(d=>{data=d;gate()}).catch(()=>alert('This link is incomplete. Please open the full link.'));
+</script></body></html>
